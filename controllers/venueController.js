@@ -1,10 +1,6 @@
-// controllers/venueController.js
-// CRUD Lokasi/Venue konser - admin only untuk write
-
 const pool = require('../config/db');
 const { success, fail } = require('../utils/response');
 
-// GET /api/venues
 async function getAllVenues(req, res) {
   try {
     const [rows] = await pool.query('SELECT * FROM venues ORDER BY created_at DESC');
@@ -14,7 +10,6 @@ async function getAllVenues(req, res) {
   }
 }
 
-// GET /api/venues/:id
 async function getVenueById(req, res) {
   try {
     const [rows] = await pool.query('SELECT * FROM venues WHERE id = ?', [req.params.id]);
@@ -25,7 +20,6 @@ async function getVenueById(req, res) {
   }
 }
 
-// POST /api/venues  (admin only)
 async function createVenue(req, res) {
   try {
     const { name, address, city, province, capacity, map_url } = req.body;
@@ -42,7 +36,6 @@ async function createVenue(req, res) {
   }
 }
 
-// PUT /api/venues/:id  (admin only)
 async function updateVenue(req, res) {
   try {
     const { id } = req.params;
@@ -69,7 +62,6 @@ async function updateVenue(req, res) {
   }
 }
 
-// DELETE /api/venues/:id  (admin only)
 async function deleteVenue(req, res) {
   try {
     const { id } = req.params;

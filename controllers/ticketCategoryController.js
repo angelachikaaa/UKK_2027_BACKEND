@@ -1,6 +1,3 @@
-// controllers/ticketCategoryController.js
-// CRUD Kategori Tiket (VIP, Regular, dll) per event + kuota tiket
-
 const pool = require('../config/db');
 const { success, fail } = require('../utils/response');
 
@@ -15,7 +12,6 @@ async function checkEventOwnership(req, eventId) {
   return { event };
 }
 
-// GET /api/events/:eventId/ticket-categories
 async function getTicketCategories(req, res) {
   try {
     const [rows] = await pool.query('SELECT * FROM ticket_categories WHERE event_id = ? ORDER BY price DESC', [req.params.eventId]);
@@ -25,7 +21,6 @@ async function getTicketCategories(req, res) {
   }
 }
 
-// POST /api/events/:eventId/ticket-categories  (organizer pemilik/admin)
 async function createTicketCategory(req, res) {
   try {
     const { eventId } = req.params;
@@ -51,7 +46,6 @@ async function createTicketCategory(req, res) {
   }
 }
 
-// PUT /api/ticket-categories/:id  (organizer pemilik/admin)
 async function updateTicketCategory(req, res) {
   try {
     const { id } = req.params;
@@ -85,7 +79,6 @@ async function updateTicketCategory(req, res) {
   }
 }
 
-// DELETE /api/ticket-categories/:id  (organizer pemilik/admin)
 async function deleteTicketCategory(req, res) {
   try {
     const { id } = req.params;

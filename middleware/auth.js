@@ -1,6 +1,3 @@
-// middleware/auth.js
-// Verifikasi JWT token dari header Authorization: Bearer <token>
-
 const jwt = require('jsonwebtoken');
 const { fail } = require('../utils/response');
 require('dotenv').config();
@@ -16,7 +13,7 @@ function verifyToken(req, res, next) {
 
   try {
     const decoded = jwt.verify(token, process.env.JWT_SECRET);
-    // decoded berisi: { id, role, email }
+
     req.user = decoded;
     next();
   } catch (err) {

@@ -1,16 +1,12 @@
-// controllers/orderController.js
-// Pemesanan tiket oleh user + melihat daftar pesanan (admin/organizer)
-
 const pool = require('../config/db');
 const { success, fail } = require('../utils/response');
+const { expirePendingTransactions, expireMidtransOrderIds } = require('../services/midtransService');
 
 function generateOrderCode() {
   const rand = Math.random().toString(36).substring(2, 8).toUpperCase();
   return `ORD-${Date.now()}-${rand}`;
 }
 
-// POST /api/orders  (user)
-// body: { event_id, items: [{ ticket_category_id, quantity }] }
 async function createOrder(req, res) {
   const conn = await pool.getConnection();
   try {
@@ -33,65 +29,84 @@ async function createOrder(req, res) {
       return fail(res, 400, 'Penjualan tiket untuk event ini sedang tidak dibuka');
     }
 
+    let previousMidtransOrderIds = [];
+    try {
+      const [oldTrx] = await conn.query(
+        `SELECT mt.midtrans_order_id
+         FROM midtrans_transactions mt
+         JOIN orders o ON o.id = mt.order_id
+         WHERE o.user_id = ? AND o.status = 'pending'
+           AND mt.transaction_status IN ('pending', 'capture')`,
+        [req.user.id],
+      );
+      previousMidtransOrderIds = oldTrx.map((row) => row.midtrans_order_id);
+    } catch (trxErr) {
+      if (trxErr.code !== 'ER_NO_SUCH_TABLE') throw trxErr;
+    }
+
     await conn.beginTransaction();
 
-    // =========================================================
-    // AUTO-CLEANUP: Hapus draft pesanan lama milik user ini yang masih pending
-    // =========================================================
     await conn.query('DELETE FROM orders WHERE user_id = ? AND status = "pending"', [req.user.id]);
-    // =========================================================
 
-    let totalAmount = 0;
+    let subtotalAmount = 0;
     const validatedItems = [];
 
     for (const item of items) {
       const [tcRows] = await conn.query('SELECT * FROM ticket_categories WHERE id = ? AND event_id = ? FOR UPDATE', [item.ticket_category_id, event_id]);
-
       if (tcRows.length === 0) {
         await conn.rollback();
         conn.release();
         return fail(res, 404, `Kategori tiket id ${item.ticket_category_id} tidak ditemukan`);
       }
-
       const tc = tcRows[0];
       const qty = Number(item.quantity) || 0;
-
-      if (qty <= 0) {
-        await conn.rollback();
-        conn.release();
-        return fail(res, 400, 'Jumlah tiket harus lebih dari 0');
-      }
-
       const available = tc.quota - tc.sold;
+
       if (qty > available) {
         await conn.rollback();
         conn.release();
-        return fail(res, 400, `Stok tiket "${tc.name}" tidak cukup. Sisa kuota: ${available}`);
+        return fail(res, 400, `Stok tiket "${tc.name}" tidak cukup. Sisa: ${available}`);
       }
-
       const subtotal = Number(tc.price) * qty;
-      totalAmount += subtotal;
-
+      subtotalAmount += subtotal;
       validatedItems.push({ ticket_category_id: tc.id, quantity: qty, price: tc.price, subtotal });
     }
 
+    const adminFee = 2500;
+    const taxAmount = 0;
+
+    const totalAmount = subtotalAmount + adminFee;
+
     const orderCode = generateOrderCode();
 
-    const [orderResult] = await conn.query('INSERT INTO orders (order_code, user_id, event_id, total_amount, status) VALUES (?, ?, ?, ?, ?)', [orderCode, req.user.id, event_id, totalAmount, 'pending']);
+    const [orderResult] = await conn.query('INSERT INTO orders (order_code, user_id, event_id, total_amount, tax_amount, admin_fee, status) VALUES (?, ?, ?, ?, ?, ?, ?)', [
+      orderCode,
+      req.user.id,
+      event_id,
+      totalAmount,
+      taxAmount,
+      adminFee,
+      'pending',
+    ]);
 
     const orderId = orderResult.insertId;
 
     for (const it of validatedItems) {
       await conn.query('INSERT INTO order_items (order_id, ticket_category_id, quantity, price, subtotal) VALUES (?, ?, ?, ?, ?)', [orderId, it.ticket_category_id, it.quantity, it.price, it.subtotal]);
-
-      // OTOMATIS TAMBAH TERJUAL (SOLD) BIAR KUOTA BERKURANG
-      await conn.query('UPDATE ticket_categories SET sold = sold + ? WHERE id = ?', [it.quantity, it.ticket_category_id]);
     }
 
     await conn.commit();
     conn.release();
 
-    return success(res, 201, 'Pesanan berhasil dibuat, silakan lanjutkan pembayaran', {
+    if (previousMidtransOrderIds.length > 0) {
+      try {
+        await expireMidtransOrderIds(previousMidtransOrderIds);
+      } catch (midtransErr) {
+        console.warn('[createOrder] gagal expire transaksi Midtrans lama:', midtransErr.message);
+      }
+    }
+
+    return success(res, 201, 'Pesanan berhasil dibuat', {
       order_id: orderId,
       order_code: orderCode,
       total_amount: totalAmount,
@@ -104,7 +119,6 @@ async function createOrder(req, res) {
   }
 }
 
-// GET /api/orders/mine  (user - riwayat pesanan sendiri)
 async function getMyOrders(req, res) {
   try {
     const [orders] = await pool.query(
@@ -119,7 +133,6 @@ async function getMyOrders(req, res) {
   }
 }
 
-// GET /api/orders  (admin - melihat semua daftar pesanan; organizer - hanya event miliknya)
 async function getAllOrders(req, res) {
   try {
     const { status, event_id } = req.query;
@@ -155,7 +168,6 @@ async function getAllOrders(req, res) {
   }
 }
 
-// GET /api/orders/:id
 async function getOrderById(req, res) {
   try {
     const { id } = req.params;
@@ -188,13 +200,52 @@ async function getOrderById(req, res) {
 
     const [payments] = await pool.query('SELECT * FROM payments WHERE order_id = ? ORDER BY created_at DESC', [id]);
 
-    return success(res, 200, 'Detail pesanan', { ...order, items, payments });
+    let tickets = [];
+    try {
+      const [ticketRows] = await pool.query(
+        `SELECT t.id, t.ticket_code, t.order_item_id, t.ticket_category_id,
+                t.is_used, t.used_at, t.created_at,
+                tc.name AS ticket_category_name
+         FROM tickets t
+         JOIN order_items oi ON oi.id = t.order_item_id
+         JOIN ticket_categories tc ON tc.id = t.ticket_category_id
+         WHERE oi.order_id = ?
+         ORDER BY t.id`,
+        [id],
+      );
+      tickets = ticketRows;
+    } catch (ticketErr) {
+      if (ticketErr.code !== 'ER_NO_SUCH_TABLE') throw ticketErr;
+    }
+
+    let midtransTransactions = [];
+    try {
+      const [trxRows] = await pool.query(
+        `SELECT id, midtrans_order_id, transaction_id, gross_amount, payment_type,
+                transaction_status, fraud_status, status_code, snap_redirect_url,
+                created_at, paid_at, expires_at
+         FROM midtrans_transactions
+         WHERE order_id = ?
+         ORDER BY created_at DESC`,
+        [id],
+      );
+      midtransTransactions = trxRows;
+    } catch (trxErr) {
+      if (trxErr.code !== 'ER_NO_SUCH_TABLE') throw trxErr;
+    }
+
+    return success(res, 200, 'Detail pesanan', {
+      ...order,
+      items,
+      payments,
+      tickets,
+      midtrans_transactions: midtransTransactions,
+    });
   } catch (err) {
     return fail(res, 500, 'Gagal mengambil detail pesanan', err.message);
   }
 }
 
-// PATCH /api/orders/:id/cancel (user)
 async function cancelOrder(req, res) {
   const { id } = req.params;
   const conn = await pool.getConnection();
@@ -212,13 +263,14 @@ async function cancelOrder(req, res) {
 
     await conn.query('UPDATE orders SET status = "cancelled" WHERE id = ?', [id]);
 
-    // Balikin kuota tiket
-    const [items] = await conn.query('SELECT ticket_category_id, quantity FROM order_items WHERE order_id = ?', [id]);
-    for (const item of items) {
-      await conn.query('UPDATE ticket_categories SET sold = sold - ? WHERE id = ?', [item.quantity, item.ticket_category_id]);
+    await conn.commit();
+
+    try {
+      await expirePendingTransactions(id);
+    } catch (midtransErr) {
+      console.warn('[cancelOrder] gagal expire transaksi Midtrans:', midtransErr.message);
     }
 
-    await conn.commit();
     return success(res, 200, 'Pesanan berhasil dibatalkan');
   } catch (err) {
     await conn.rollback();
@@ -228,7 +280,6 @@ async function cancelOrder(req, res) {
   }
 }
 
-// DELETE /api/orders/:id (Hapus History)
 async function deleteOrderHistory(req, res) {
   const { id } = req.params;
   try {
@@ -236,13 +287,11 @@ async function deleteOrderHistory(req, res) {
     if (orders.length === 0) return fail(res, 404, 'Pesanan tidak ditemukan');
 
     const order = orders[0];
-    // Hanya boleh hapus kalau udah gak aktif
     const deletableStatuses = ['paid', 'cancelled', 'rejected', 'expired'];
     if (!deletableStatuses.includes(order.status)) {
       return fail(res, 400, 'Pesanan yang masih aktif tidak bisa dihapus. Batalkan dulu jika ingin menghapus.');
     }
 
-    // Hapus data (order_items akan otomatis kehapus kalau di DB pakai ON DELETE CASCADE)
     await pool.query('DELETE FROM orders WHERE id = ?', [id]);
 
     return success(res, 200, 'Riwayat pesanan berhasil dihapus');

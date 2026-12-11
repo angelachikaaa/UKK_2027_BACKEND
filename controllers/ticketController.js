@@ -1,10 +1,6 @@
-// controllers/ticketController.js
-// E-tiket milik user & validasi/check-in tiket saat masuk venue (organizer/admin)
-
 const pool = require('../config/db');
 const { success, fail } = require('../utils/response');
 
-// GET /api/tickets/mine  (user)
 async function getMyTickets(req, res) {
   try {
     const [rows] = await pool.query(
@@ -24,7 +20,6 @@ async function getMyTickets(req, res) {
   }
 }
 
-// GET /api/tickets/event/:eventId  (organizer pemilik/admin - daftar tiket terjual untuk 1 event)
 async function getTicketsByEvent(req, res) {
   try {
     const { eventId } = req.params;
@@ -53,8 +48,6 @@ async function getTicketsByEvent(req, res) {
   }
 }
 
-// POST /api/tickets/validate  (organizer/admin - scan/cek tiket di pintu masuk)
-// body: { ticket_code }
 async function validateTicket(req, res) {
   try {
     const { ticket_code } = req.body;

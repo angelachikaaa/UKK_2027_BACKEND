@@ -1,5 +1,3 @@
-// routes/dashboardRoutes.js
-
 const express = require('express');
 const router = express.Router();
 const { getSummary, getEventDashboard, getChartData } = require('../controllers/dashboardController');

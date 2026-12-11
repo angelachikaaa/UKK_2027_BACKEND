@@ -1,11 +1,7 @@
-// controllers/artistController.js
-// CRUD Penyanyi/Artis - hanya admin yang boleh create/update/delete
-
 const pool = require('../config/db');
 const { success, fail } = require('../utils/response');
 const { uploadToSupabase, deleteFromSupabase } = require('../utils/supabaseUpload');
 
-// GET /api/artists
 async function getAllArtists(req, res) {
   try {
     const { search } = req.query;
@@ -25,7 +21,6 @@ async function getAllArtists(req, res) {
   }
 }
 
-// GET /api/artists/:id
 async function getArtistById(req, res) {
   try {
     const [rows] = await pool.query('SELECT * FROM artists WHERE id = ?', [req.params.id]);
@@ -36,7 +31,6 @@ async function getArtistById(req, res) {
   }
 }
 
-// POST /api/artists  (admin only, multipart/form-data field: photo)
 async function createArtist(req, res) {
   try {
     const { name, bio, genre, country } = req.body;
@@ -56,7 +50,6 @@ async function createArtist(req, res) {
   }
 }
 
-// PUT /api/artists/:id  (admin only)
 async function updateArtist(req, res) {
   try {
     const { id } = req.params;
@@ -87,7 +80,6 @@ async function updateArtist(req, res) {
   }
 }
 
-// DELETE /api/artists/:id  (admin only)
 async function deleteArtist(req, res) {
   try {
     const { id } = req.params;

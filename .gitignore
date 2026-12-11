@@ -1,1 +1,9 @@
 node_modules
+
+# Jangan pernah commit credential ke repository
+.env
+.env.local
+.env.*.local
+
+# Template aman untuk dibagikan
+!.env.example

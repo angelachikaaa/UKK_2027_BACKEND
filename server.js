@@ -12,7 +12,15 @@ const { fail } = require('./utils/response');
 const app = express();
 
 // ==== Middleware global ====
-app.use(cors({ origin: process.env.CLIENT_URL || '*' }));
+// KITA UBAH CORS-NYA BIAR BEBAS DARI MANA AJA (Termasuk HP)
+app.use(
+  cors({
+    origin: '*',
+    methods: ['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'OPTIONS'],
+    allowedHeaders: ['Content-Type', 'Authorization'],
+  }),
+);
+
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
 app.use(morgan('dev'));
@@ -46,6 +54,7 @@ app.use((err, req, res, next) => {
 });
 
 const PORT = process.env.PORT || 5000;
-app.listen(PORT, () => {
+// TAMBAHIN '0.0.0.0' BIAR BISA DIAKSES DARI HP
+app.listen(PORT, '0.0.0.0', () => {
   console.log(`Server berjalan di http://localhost:${PORT}`);
 });

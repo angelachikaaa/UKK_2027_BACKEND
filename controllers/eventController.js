@@ -1,4 +1,3 @@
-// controllers/eventController.js
 const pool = require('../config/db');
 const { success, fail } = require('../utils/response');
 const { uploadToSupabase, deleteFromSupabase } = require('../utils/supabaseUpload');
@@ -31,17 +30,23 @@ async function attachRelations(event) {
   };
 }
 
-// GET /api/events (public)
 async function getAllEvents(req, res) {
   try {
     const { category_id, city, search, sales_status } = req.query;
 
     let query = `
-      SELECT e.*, c.name AS category_name, v.name AS venue_name, v.city, u.name AS organizer_name
+      SELECT e.*, c.name AS category_name, v.name AS venue_name, v.city, 
+             COALESCE(op.company_name, u.name) AS organizer_name,
+             GROUP_CONCAT(DISTINCT a.name SEPARATOR ', ') AS artists,
+             MIN(tc.price) AS min_price
       FROM events e
       JOIN categories c ON c.id = e.category_id
       JOIN venues v ON v.id = e.venue_id
       JOIN users u ON u.id = e.organizer_id
+      LEFT JOIN organizer_profiles op ON op.user_id = u.id
+      LEFT JOIN event_artists ea ON ea.event_id = e.id
+      LEFT JOIN artists a ON a.id = ea.artist_id
+      LEFT JOIN ticket_categories tc ON tc.event_id = e.id
       WHERE e.approval_status = 'approved'
     `;
     const params = [];
@@ -55,15 +60,15 @@ async function getAllEvents(req, res) {
       params.push(`%${city}%`);
     }
     if (search) {
-      query += ' AND e.title LIKE ?';
-      params.push(`%${search}%`);
+      query += ' AND (e.title LIKE ? OR a.name LIKE ?)';
+      params.push(`%${search}%`, `%${search}%`);
     }
     if (sales_status) {
       query += ' AND e.sales_status = ?';
       params.push(sales_status);
     }
 
-    query += ' ORDER BY e.event_date ASC';
+    query += ' GROUP BY e.id ORDER BY e.event_date ASC';
 
     const [rows] = await pool.query(query, params);
     return success(res, 200, 'Daftar event', rows);
@@ -73,15 +78,18 @@ async function getAllEvents(req, res) {
   }
 }
 
-// GET /api/events/mine (organizer)
 async function getMyEvents(req, res) {
   try {
     const [rows] = await pool.query(
-      `SELECT e.*, c.name AS category_name, v.name AS venue_name
+      `SELECT e.*, c.name AS category_name, v.name AS venue_name,
+              GROUP_CONCAT(DISTINCT a.name SEPARATOR ', ') AS artist_names
        FROM events e
        JOIN categories c ON c.id = e.category_id
        JOIN venues v ON v.id = e.venue_id
+       LEFT JOIN event_artists ea ON ea.event_id = e.id
+       LEFT JOIN artists a ON a.id = ea.artist_id
        WHERE e.organizer_id = ?
+       GROUP BY e.id
        ORDER BY e.created_at DESC`,
       [req.user.id],
     );
@@ -92,15 +100,20 @@ async function getMyEvents(req, res) {
   }
 }
 
-// GET /api/events/admin (admin)
 async function getAllEventsAdmin(req, res) {
   try {
     const [rows] = await pool.query(
-      `SELECT e.*, c.name AS category_name, v.name AS venue_name, u.name AS organizer_name
+      `SELECT e.*, c.name AS category_name, v.name AS venue_name, 
+              COALESCE(op.company_name, u.name) AS organizer_name,
+              GROUP_CONCAT(DISTINCT a.name SEPARATOR ', ') AS artist_names
        FROM events e
        JOIN categories c ON c.id = e.category_id
        JOIN venues v ON v.id = e.venue_id
        JOIN users u ON u.id = e.organizer_id
+       LEFT JOIN organizer_profiles op ON op.user_id = u.id
+       LEFT JOIN event_artists ea ON ea.event_id = e.id
+       LEFT JOIN artists a ON a.id = ea.artist_id
+       GROUP BY e.id
        ORDER BY e.created_at DESC`,
     );
     return success(res, 200, 'Semua event', rows);
@@ -110,16 +123,18 @@ async function getAllEventsAdmin(req, res) {
   }
 }
 
-// GET /api/events/:id
 async function getEventById(req, res) {
   try {
     const [rows] = await pool.query(
       `SELECT e.*, c.name AS category_name, v.name AS venue_name, v.address, v.city, v.map_url,
-              u.name AS organizer_name
+              u.name AS user_name, 
+              op.company_name,
+              COALESCE(op.company_name, u.name) AS organizer_name
        FROM events e
        JOIN categories c ON c.id = e.category_id
        JOIN venues v ON v.id = e.venue_id
        JOIN users u ON u.id = e.organizer_id
+       LEFT JOIN organizer_profiles op ON op.user_id = u.id
        WHERE e.id = ?`,
       [req.params.id],
     );
@@ -133,25 +148,20 @@ async function getEventById(req, res) {
   }
 }
 
-// POST /api/events (organizer/admin)
 async function createEvent(req, res) {
   try {
-    const { title, description, category_id, venue_id, event_date, start_time, end_time, artist_ids } = req.body;
+    const { title, description, category_id, venue_id, event_date, start_time, end_time, artists } = req.body;
 
     if (!title || !category_id || !venue_id || !event_date) {
       return fail(res, 400, 'Judul, kategori, venue, dan tanggal event wajib diisi');
     }
 
     let poster_url = null;
-
-    // Bungkus upload gambar biar kalau gagal, event tetep bisa dibikin
     if (req.file) {
       try {
         poster_url = await uploadToSupabase(req.file, 'events/posters');
       } catch (uploadErr) {
         console.error('WARNING: Gagal upload poster ke Supabase:', uploadErr);
-        // Kalau lo mau gambar wajib dan gak boleh null, hilangkan komentar di bawah
-        // return fail(res, 500, 'Gagal upload poster', uploadErr.message);
       }
     }
 
@@ -167,13 +177,26 @@ async function createEvent(req, res) {
 
     const eventId = result.insertId;
 
-    if (artist_ids) {
-      const ids = String(artist_ids)
-        .split(',')
-        .map((x) => x.trim())
-        .filter(Boolean);
-      for (const artistId of ids) {
-        await pool.query('INSERT IGNORE INTO event_artists (event_id, artist_id) VALUES (?, ?)', [eventId, artistId]);
+    if (artists) {
+      try {
+        const artistNames = JSON.parse(artists);
+        for (const name of artistNames) {
+          if (!name.trim()) continue;
+
+          const [existing] = await pool.query('SELECT id FROM artists WHERE name = ?', [name.trim()]);
+          let artistId;
+
+          if (existing.length > 0) {
+            artistId = existing[0].id;
+          } else {
+            const [artistResult] = await pool.query('INSERT INTO artists (name) VALUES (?)', [name.trim()]);
+            artistId = artistResult.insertId;
+          }
+
+          await pool.query('INSERT IGNORE INTO event_artists (event_id, artist_id) VALUES (?, ?)', [eventId, artistId]);
+        }
+      } catch (err) {
+        console.error('WARNING: Gagal simpan artis:', err.message);
       }
     }
 
@@ -186,7 +209,6 @@ async function createEvent(req, res) {
   }
 }
 
-// PUT /api/events/:id (organizer pemilik / admin)
 async function updateEvent(req, res) {
   try {
     const { id } = req.params;
@@ -198,7 +220,7 @@ async function updateEvent(req, res) {
       return fail(res, 403, 'Anda tidak berhak mengubah event ini');
     }
 
-    const { title, description, category_id, venue_id, event_date, start_time, end_time, artist_ids } = req.body;
+    const { title, description, category_id, venue_id, event_date, start_time, end_time, artists } = req.body;
 
     let poster_url = event.poster_url;
     if (req.file) {
@@ -226,14 +248,29 @@ async function updateEvent(req, res) {
       ],
     );
 
-    if (artist_ids !== undefined) {
-      await pool.query('DELETE FROM event_artists WHERE event_id = ?', [id]);
-      const ids = String(artist_ids)
-        .split(',')
-        .map((x) => x.trim())
-        .filter(Boolean);
-      for (const artistId of ids) {
-        await pool.query('INSERT IGNORE INTO event_artists (event_id, artist_id) VALUES (?, ?)', [id, artistId]);
+    if (artists) {
+      try {
+        const artistNames = JSON.parse(artists);
+
+        await pool.query('DELETE FROM event_artists WHERE event_id = ?', [id]);
+
+        for (const name of artistNames) {
+          if (!name.trim()) continue;
+
+          const [existing] = await pool.query('SELECT id FROM artists WHERE name = ?', [name.trim()]);
+          let artistId;
+
+          if (existing.length > 0) {
+            artistId = existing[0].id;
+          } else {
+            const [artistResult] = await pool.query('INSERT INTO artists (name) VALUES (?)', [name.trim()]);
+            artistId = artistResult.insertId;
+          }
+
+          await pool.query('INSERT IGNORE INTO event_artists (event_id, artist_id) VALUES (?, ?)', [id, artistId]);
+        }
+      } catch (err) {
+        console.error('WARNING: Gagal update artis:', err.message);
       }
     }
 
@@ -246,7 +283,6 @@ async function updateEvent(req, res) {
   }
 }
 
-// DELETE /api/events/:id (organizer pemilik / admin)
 async function deleteEvent(req, res) {
   try {
     const { id } = req.params;
@@ -274,7 +310,6 @@ async function deleteEvent(req, res) {
   }
 }
 
-// PATCH /api/events/:id/approve (admin only)
 async function approveEvent(req, res) {
   try {
     const { id } = req.params;
@@ -297,7 +332,6 @@ async function approveEvent(req, res) {
   }
 }
 
-// PATCH /api/events/:id/sales-status (organizer pemilik / admin)
 async function updateSalesStatus(req, res) {
   try {
     const { id } = req.params;
@@ -325,7 +359,6 @@ async function updateSalesStatus(req, res) {
   }
 }
 
-// POST /api/events/:id/images (organizer pemilik/admin)
 async function addEventImages(req, res) {
   try {
     const { id } = req.params;
@@ -355,7 +388,6 @@ async function addEventImages(req, res) {
   }
 }
 
-// DELETE /api/events/:eventId/images/:imageId
 async function deleteEventImage(req, res) {
   try {
     const { eventId, imageId } = req.params;
@@ -372,7 +404,6 @@ async function deleteEventImage(req, res) {
   }
 }
 
-// POST /api/events/:id/trailer (organizer pemilik/admin)
 async function addEventTrailer(req, res) {
   try {
     const { id } = req.params;

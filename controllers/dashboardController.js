@@ -1,10 +1,8 @@
-// controllers/dashboardController.js
-// Dashboard jumlah tiket terjual + kuota tiket per kategori (admin & organizer)
 
 const pool = require('../config/db');
 const { success, fail } = require('../utils/response');
 
-// GET /api/dashboard/summary  (admin: semua data, organizer: hanya event miliknya)
+
 async function getSummary(req, res) {
   try {
     const isAdmin = req.user.role === 'admin';
@@ -21,8 +19,22 @@ async function getSummary(req, res) {
       params,
     );
 
-    const [[revenueStats]] = await pool.query(
-      `SELECT COALESCE(SUM(o.total_amount), 0) AS total_revenue
+  
+    const revenueQuery = isAdmin
+      ? `SELECT COALESCE(SUM(o.total_amount), 0) AS total_revenue
+         FROM orders o
+         JOIN events e ON e.id = o.event_id
+         WHERE o.status = 'paid'`
+      : `SELECT COALESCE(SUM(o.total_amount - o.admin_fee), 0) AS total_revenue
+         FROM orders o
+         JOIN events e ON e.id = o.event_id
+         WHERE e.organizer_id = ? AND o.status = 'paid'`;
+
+    const [[revenueStats]] = await pool.query(revenueQuery, params);
+
+   
+    const [[adminRevenueStats]] = await pool.query(
+      `SELECT COALESCE(SUM(o.admin_fee), 0) AS total_admin_revenue
        FROM orders o
        JOIN events e ON e.id = o.event_id
        ${organizerFilter}${organizerFilter ? ' AND' : 'WHERE'} o.status = 'paid'`,
@@ -41,29 +53,75 @@ async function getSummary(req, res) {
     );
 
     const [salesPerCategory] = await pool.query(
-      `SELECT c.name AS category_name, COUNT(e.id) AS total_events
+      `SELECT c.name AS name, COUNT(e.id) AS value
        FROM events e JOIN categories c ON c.id = e.category_id
        ${organizerFilter}
        GROUP BY c.name`,
       params,
     );
 
+    const [revenuePerEvent] = await pool.query(
+      `SELECT e.title AS name, COALESCE(SUM(o.total_amount), 0) AS pendapatan
+       FROM orders o
+       JOIN events e ON e.id = o.event_id
+       ${organizerFilter}${organizerFilter ? ' AND' : 'WHERE'} o.status = 'paid'
+       GROUP BY e.id, e.title
+       ORDER BY pendapatan DESC
+       LIMIT 5`,
+      params,
+    );
+
+    let userGrowthQuery = `
+      SELECT 
+        DATE_FORMAT(created_at, '%b') AS name,
+        DATE_FORMAT(created_at, '%Y-%m') AS month_year,
+        SUM(CASE WHEN role = 'user' THEN 1 ELSE 0 END) AS users,
+        SUM(CASE WHEN role = 'organizer' THEN 1 ELSE 0 END) AS organizers
+       FROM users
+       GROUP BY month_year, name
+       ORDER BY month_year ASC
+       LIMIT 6
+    `;
+    const [userGrowth] = await pool.query(userGrowthQuery);
+
+    let orderStatusQuery = `
+      SELECT status AS name, COUNT(*) AS value 
+      FROM orders 
+      GROUP BY status
+    `;
+
+    if (!isAdmin) {
+      orderStatusQuery = `
+        SELECT o.status AS name, COUNT(*) AS value 
+        FROM orders o
+        JOIN events e ON e.id = o.event_id
+        WHERE e.organizer_id = ?
+        GROUP BY o.status
+      `;
+    }
+    const [orderStatusStats] = await pool.query(orderStatusQuery, params);
+
     return success(res, 200, 'Ringkasan dashboard', {
       total_events: eventCount.total_events,
       total_tickets_sold: Number(ticketStats.total_tickets_sold),
       total_quota: Number(ticketStats.total_quota),
       total_revenue: Number(revenueStats.total_revenue),
+      total_admin_revenue: Number(adminRevenueStats.total_admin_revenue),
       pending_verification: Number(orderStats.pending_verification) || 0,
       paid_orders: Number(orderStats.paid_orders) || 0,
       total_orders: orderStats.total_orders,
+
       events_per_category: salesPerCategory,
+      events_per_category_chart: salesPerCategory.map((item) => ({ ...item, value: Number(item.value) })),
+      revenue_per_event: revenuePerEvent.map((item) => ({ ...item, pendapatan: Number(item.pendapatan) })),
+      user_growth: userGrowth.map((item) => ({ ...item, users: Number(item.users), organizers: Number(item.organizers) })),
+      order_status_stats: orderStatusStats.map((item) => ({ ...item, value: Number(item.value) })),
     });
   } catch (err) {
     return fail(res, 500, 'Gagal mengambil ringkasan dashboard', err.message);
   }
 }
 
-// GET /api/dashboard/events/:id  (detail kuota vs terjual per kategori tiket untuk 1 event)
 async function getEventDashboard(req, res) {
   try {
     const { id } = req.params;
@@ -101,19 +159,18 @@ async function getEventDashboard(req, res) {
   }
 }
 
-// GET /api/dashboard/chart-data  (data grafik penjualan 6 bulan terakhir)
 async function getChartData(req, res) {
   try {
     const isAdmin = req.user.role === 'admin';
     const organizerFilter = isAdmin ? '' : 'WHERE e.organizer_id = ?';
     const params = isAdmin ? [] : [req.user.id];
 
-    // Query ambil data per bulan dari orders yang udah PAID
     const [chartData] = await pool.query(
       `SELECT 
         DATE_FORMAT(o.created_at, '%b') AS name,
         DATE_FORMAT(o.created_at, '%Y-%m') AS month_year,
         COALESCE(SUM(o.total_amount), 0) AS pendapatan,
+        COALESCE(SUM(o.admin_fee), 0) AS pendapatan_admin, 
         COUNT(o.id) AS pesanan
        FROM orders o
        JOIN events e ON e.id = o.event_id
@@ -124,7 +181,6 @@ async function getChartData(req, res) {
       params,
     );
 
-    // Query ambil total tiket terjual per bulan (dari tabel tickets)
     const [ticketData] = await pool.query(
       `SELECT 
         DATE_FORMAT(o.created_at, '%Y-%m') AS month_year,
@@ -144,6 +200,7 @@ async function getChartData(req, res) {
       return {
         name: item.name,
         pendapatan: Number(item.pendapatan),
+        pendapatan_admin: Number(item.pendapatan_admin),
         pesanan: Number(item.pesanan),
         tiket: ticket ? Number(ticket.tiket) : 0,
       };

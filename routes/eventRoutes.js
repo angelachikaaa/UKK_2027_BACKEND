@@ -1,5 +1,3 @@
-// routes/eventRoutes.js
-
 const express = require('express');
 const router = express.Router();
 const { getAllEvents, getMyEvents, getAllEventsAdmin, getEventById, createEvent, updateEvent, deleteEvent, approveEvent, updateSalesStatus, addEventImages, deleteEventImage, addEventTrailer } = require('../controllers/eventController');
@@ -7,10 +5,8 @@ const verifyToken = require('../middleware/auth');
 const authorize = require('../middleware/role');
 const upload = require('../middleware/upload');
 
-// Publik
 router.get('/', getAllEvents);
 
-// Khusus (harus di atas '/:id' agar tidak ketangkep sebagai id)
 router.get('/mine', verifyToken, authorize('organizer', 'admin'), getMyEvents);
 router.get('/admin', verifyToken, authorize('admin'), getAllEventsAdmin);
 

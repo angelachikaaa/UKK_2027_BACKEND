@@ -1,6 +1,3 @@
-// controllers/categoryController.js
-// CRUD Kategori Event (contoh: World Tour, Music Festival) - admin only untuk write
-
 const pool = require('../config/db');
 const { success, fail } = require('../utils/response');
 
@@ -13,7 +10,6 @@ function slugify(text) {
     .replace(/(^-|-$)/g, '');
 }
 
-// GET /api/categories
 async function getAllCategories(req, res) {
   try {
     const [rows] = await pool.query('SELECT * FROM categories ORDER BY name ASC');
@@ -34,7 +30,6 @@ async function getCategoryById(req, res) {
   }
 }
 
-// POST /api/categories  (admin only)
 async function createCategory(req, res) {
   try {
     const { name, description } = req.body;
@@ -52,7 +47,6 @@ async function createCategory(req, res) {
   }
 }
 
-// PUT /api/categories/:id  (admin only)
 async function updateCategory(req, res) {
   try {
     const { id } = req.params;
@@ -73,7 +67,6 @@ async function updateCategory(req, res) {
   }
 }
 
-// DELETE /api/categories/:id  (admin only)
 async function deleteCategory(req, res) {
   try {
     const { id } = req.params;

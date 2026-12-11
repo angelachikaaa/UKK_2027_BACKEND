@@ -1,5 +1,3 @@
-// routes/ticketRoutes.js
-
 const express = require('express');
 const router = express.Router();
 const { getMyTickets, getTicketsByEvent, validateTicket } = require('../controllers/ticketController');

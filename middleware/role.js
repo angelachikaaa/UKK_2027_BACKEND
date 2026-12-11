@@ -1,7 +1,3 @@
-// middleware/role.js
-// Middleware pembatas akses berdasarkan role: user, organizer, admin
-// Contoh pemakaian: router.post('/events', verifyToken, authorize('organizer', 'admin'), createEvent)
-
 const { fail } = require('../utils/response');
 
 function authorize(...allowedRoles) {

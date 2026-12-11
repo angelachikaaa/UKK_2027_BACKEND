@@ -1,7 +1,3 @@
-// middleware/upload.js
-// Multer dengan memoryStorage — file ditampung sebagai buffer lalu diteruskan ke Supabase
-// (tidak disimpan ke disk lokal)
-
 const multer = require('multer');
 
 const storage = multer.memoryStorage();
@@ -20,7 +16,7 @@ function fileFilter(req, file, cb) {
 const upload = multer({
   storage,
   fileFilter,
-  limits: { fileSize: 50 * 1024 * 1024 }, // maksimal 50MB (untuk trailer video)
+  limits: { fileSize: 50 * 1024 * 1024 },
 });
 
 module.exports = upload;

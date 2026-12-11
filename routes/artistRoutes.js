@@ -1,5 +1,3 @@
-// routes/artistRoutes.js
-
 const express = require('express');
 const router = express.Router();
 const { getAllArtists, getArtistById, createArtist, updateArtist, deleteArtist } = require('../controllers/artistController');
